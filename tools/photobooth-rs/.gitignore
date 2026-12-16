@@ -1,4 +1,0 @@
-/target
-/photobooth
-*.json
-!assets/refs/manifest.json

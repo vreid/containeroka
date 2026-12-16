@@ -1,5 +1,0 @@
-/reverie
-/reverie-garbled
-*.json
-!assets/**/*.json
-!assets/**/*.json.gz

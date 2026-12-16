@@ -140,19 +140,26 @@ the daemon's environment. `zeroclaw agent` refuses to run next to the daemon.
 
 ## Updating / repinning
 
-The Dockerfile pins upstream ZeroClaw by commit + source tarball SHA-256, and
-each tool by commit in its ARG. The tool sources are vendored under `tools/`
-so the image builds from this repo alone; update them with:
+Nothing is vendored: the Dockerfile downloads upstream ZeroClaw and each tool
+from GitHub at a pinned commit and verifies the tarball SHA-256 before
+building.
+
+- **ZeroClaw:** `ZEROCLAW_COMMIT` + `ZEROCLAW_SOURCE_SHA256`, plus the patch in
+  `patches/`.
+- **Tools:** `PHOTOBOOTH_COMMIT`/`PHOTOBOOTH_SHA256`, `LOUPE_*`, `MIMIC_*`,
+  `VOX_*`, `REVERIE_*`, `MUSE_*`.
+
+To move a tool to a new commit, update its commit and checksum:
 
 ```sh
-rsync -a --exclude .git --exclude target --exclude photobooth --exclude loupe \
-  --exclude mimic --exclude vox --exclude reverie --exclude muse \
-  ../photobooth-rs/ tools/photobooth-rs/
-# ...same for the other tools
+commit=$(git -C ../photobooth-rs rev-parse HEAD)
+curl -fsSL -o /tmp/pb.tar.gz \
+  "https://github.com/vreid/photobooth-rs/archive/${commit}.tar.gz"
+sha256sum /tmp/pb.tar.gz
 ```
 
 If you change the ZeroClaw commit, refresh the patch and tarball checksum, then
-update `ZEROCLAW_COMMIT` / `ZEROCLAW_SOURCE_SHA256` in the Dockerfile.
+update `ZEROCLAW_COMMIT` / `ZEROCLAW_SOURCE_SHA256`.
 
 ## Notes
 
