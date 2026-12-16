@@ -1,0 +1,123 @@
+#!/bin/sh
+# containeroka entrypoint: turn the container's env vars into Neroka's
+# ZeroClaw config and start the daemon.
+#
+# Required env:
+#   DISCORD_BOT_TOKEN      Discord bot token
+#   ZAI_API_KEY            Z.AI API key for the GLM Coding Plan
+#   DISCORD_ALLOWED_USERS  numeric Discord user IDs allowed to talk to Neroka
+#   NANO_GPT_API_KEY       NanoGPT key for photobooth/loupe/vox/reverie/mimic
+#   DEEPINFRA_API_KEY      DeepInfra key for vox (TTS)
+#
+# Optional env:
+#   ZAI_MODEL              model id (default: glm-5.4)
+#   ZAI_ENDPOINT           global (default) | cn
+#   DISCORD_MENTION_ONLY   false (default) | true: in servers, reply only to @-mentions
+#   ZEROCLAW_LOG_LEVEL     error | warn (default) | info | debug | trace
+#   TZ                     time zone, e.g. Europe/Berlin (default UTC)
+#   NEROKA_TOOL_TIMEOUT_SECS  per-tool timeout (default 900)
+#
+# Any command other than "daemon" is run as-is (e.g. `bash`, `zeroclaw --help`).
+set -eu
+
+WORKSPACE=/workspace
+STATE_DIR="${ZEROCLAW_CONFIG_DIR:-$WORKSPACE/.zeroclaw}"
+TEMPLATE=/etc/zeroclaw/config.toml
+
+log() { printf 'containeroka: %s\n' "$*" >&2; }
+die() { log "ERROR: $*"; exit 64; }
+
+if [ "$#" -gt 0 ]; then
+    [ "$1" = "daemon" ] || exec "$@"
+    shift
+fi
+
+# ── Required settings ───────────────────────────────────────────────────────
+missing=""
+[ -n "${DISCORD_BOT_TOKEN:-}" ] || missing="$missing DISCORD_BOT_TOKEN"
+[ -n "${ZAI_API_KEY:-}" ] || missing="$missing ZAI_API_KEY"
+[ -n "${DISCORD_ALLOWED_USERS:-}" ] || missing="$missing DISCORD_ALLOWED_USERS"
+[ -n "${NANO_GPT_API_KEY:-}" ] || missing="$missing NANO_GPT_API_KEY"
+[ -n "${DEEPINFRA_API_KEY:-}" ] || missing="$missing DEEPINFRA_API_KEY"
+[ -z "$missing" ] || die "missing required env var(s):$missing"
+
+# ── Discord allowlist → TOML array ──────────────────────────────────────────
+peers=""
+user_count=0
+for id in $(printf '%s' "$DISCORD_ALLOWED_USERS" | tr ',;' '  '); do
+    if ! printf '%s' "$id" | grep -Eq '^[0-9]{17,20}$'; then
+        die "DISCORD_ALLOWED_USERS: \"$id\" is not a Discord user ID. Use the numeric ID, not the username: in Discord enable Settings > Advanced > Developer Mode, then right-click your name > Copy User ID."
+    fi
+    peers="$peers${peers:+, }\"$id\""
+    user_count=$((user_count + 1))
+done
+[ "$user_count" -gt 0 ] || die "DISCORD_ALLOWED_USERS contains no user IDs"
+
+# ── Env vars the agent's shell may see (optional; she has no shell tool) ────
+passthrough_names="TZ ZEROCLAW_CONFIG_DIR NEROKA_TOOLS_DIR NEROKA_METADATA_DIR NEROKA_TOOL_TIMEOUT_SECS"
+for name in $(printf '%s' "${SHELL_ENV_PASSTHROUGH:-}" | tr ',;' '  '); do
+    printf '%s' "$name" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*$' \
+        || die "SHELL_ENV_PASSTHROUGH: \"$name\" is not a valid variable name"
+    passthrough_names="$passthrough_names $name"
+done
+passthrough=""
+for name in $passthrough_names; do
+    case " $passthrough " in *"\"$name\""*) continue ;; esac
+    passthrough="$passthrough${passthrough:+, }\"$name\""
+done
+
+# ── Validate simple overrides early, with readable errors ───────────────────
+check_bool() {
+    case "$2" in true | false) ;; *) die "$1 must be true or false, got \"$2\"" ;; esac
+}
+[ -z "${DISCORD_MENTION_ONLY:-}" ] || check_bool DISCORD_MENTION_ONLY "$DISCORD_MENTION_ONLY"
+case "${ZAI_ENDPOINT:-global}" in global | cn) ;; *) die "ZAI_ENDPOINT must be global or cn, got \"$ZAI_ENDPOINT\"" ;; esac
+log_level="${ZEROCLAW_LOG_LEVEL:-warn}"
+case "$log_level" in error | warn | info | debug | trace) ;; *) die "ZEROCLAW_LOG_LEVEL must be error, warn, info, debug or trace" ;; esac
+
+# ── Workspace and state ─────────────────────────────────────────────────────
+if ! awk -v m="$WORKSPACE" '$5 == m { found = 1 } END { exit !found }' /proc/self/mountinfo; then
+    log "WARNING: $WORKSPACE is not a mounted volume. Pictures, audio, chat sessions and files will be lost with the container."
+fi
+mkdir -p "$STATE_DIR" "$WORKSPACE/.local/bin" "$WORKSPACE/images" "$WORKSPACE/audio" "$WORKSPACE/discord_files"
+chmod 700 "$STATE_DIR"
+mkdir -p "${NEROKA_METADATA_DIR:-/root/.local/state/neroka/metadata}"
+chmod 700 /root/.local/state /root/.local/state/neroka /root/.local/state/neroka/metadata 2>/dev/null || true
+
+# Personality files: Neroka's SOUL, IDENTITY, USER, AGENTS, TOOLS, MEMORY,
+# HEARTBEAT. Only missing or empty files are written, so edits in /workspace
+# are kept.
+tz_sed=$(printf '%s' "${TZ:-UTC}" | sed 's/[\\&#]/\\&/g')
+for template in /usr/share/zeroclaw-container/personality/*.md; do
+    target="$WORKSPACE/${template##*/}"
+    if [ ! -s "$target" ]; then
+        sed "s#{tz}#$tz_sed#g" "$template" > "$target"
+    fi
+done
+
+# Render the config. It is rebuilt from the image on every start.
+tmp="$STATE_DIR/.config.toml.$$"
+awk -v peers="[$peers]" -v pass="[$passthrough]" '
+    /# @@DISCORD_ALLOWED_USERS@@$/ { print "external_peers = " peers; n++; next }
+    /# @@SHELL_ENV_PASSTHROUGH@@$/ { print "shell_env_passthrough = " pass; n++; next }
+    { print }
+    END { if (n != 2) exit 3 }
+' "$TEMPLATE" > "$tmp" || { rm -f "$tmp"; die "could not render $TEMPLATE (placeholders missing?)"; }
+chmod 600 "$tmp"
+mv -f "$tmp" "$STATE_DIR/config.toml"
+
+# ── Secrets and overrides → ZeroClaw's ZEROCLAW_<dotted__path> env vars ─────
+# Kept in memory only: ZeroClaw never writes env overrides back to disk.
+export ZEROCLAW_providers__models__custom__glm54__api_key="$ZAI_API_KEY"
+export ZEROCLAW_channels__discord__neroka__bot_token="$DISCORD_BOT_TOKEN"
+[ -z "${ZAI_MODEL:-}" ] || export ZEROCLAW_providers__models__custom__glm54__model="$ZAI_MODEL"
+[ -z "${DISCORD_MENTION_ONLY:-}" ] || export ZEROCLAW_channels__discord__neroka__mention_only="$DISCORD_MENTION_ONLY"
+if [ "${ZAI_ENDPOINT:-global}" = "cn" ]; then
+    export ZEROCLAW_providers__models__custom__glm54__uri="https://open.bigmodel.cn/api/coding/paas/v4"
+fi
+
+model="${ZAI_MODEL:-$(awk -F'"' '/^model = /{ print $2; exit }' "$TEMPLATE")}"
+log "$(zeroclaw --version) | model $model | allowed Discord users: $user_count | workspace $WORKSPACE | log level $log_level"
+
+cd "$WORKSPACE"
+exec zeroclaw daemon --verbose --log-level "$log_level" "$@"

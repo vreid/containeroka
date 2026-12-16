@@ -1,0 +1,4 @@
+/mimic
+/mimic-garbled
+*.json
+!assets/**/*.json

@@ -1,0 +1,23 @@
+services:
+  containeroka:
+    build: .
+    image: containeroka
+    container_name: containeroka
+    restart: unless-stopped
+    environment:
+      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:?set DISCORD_BOT_TOKEN in .env}
+      ZAI_API_KEY: ${ZAI_API_KEY:?set ZAI_API_KEY in .env}
+      DISCORD_ALLOWED_USERS: ${DISCORD_ALLOWED_USERS:?set DISCORD_ALLOWED_USERS in .env}
+      NANO_GPT_API_KEY: ${NANO_GPT_API_KEY:?set NANO_GPT_API_KEY in .env}
+      DEEPINFRA_API_KEY: ${DEEPINFRA_API_KEY:?set DEEPINFRA_API_KEY in .env}
+      TZ: ${TZ:-UTC}
+      # Optional, see README.md:
+      # ZAI_MODEL: glm-5.4
+      # ZAI_ENDPOINT: global
+      # DISCORD_MENTION_ONLY: "false"
+      # ZEROCLAW_LOG_LEVEL: info
+    volumes:
+      # The only thing that persists: her pictures, audio, files, notes, sessions.
+      - ./workspace:/workspace
+    # No ports: Discord is an outbound connection, and the dashboard/gateway
+    # listens on 127.0.0.1 inside the container only.

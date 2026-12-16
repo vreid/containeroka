@@ -1,0 +1,144 @@
+schema_version = 4
+
+# containeroka: ZeroClaw configured as Neroka.
+#
+# Baked into the image and copied over /workspace/.zeroclaw/config.toml on
+# every start. Change this file and rebuild to change defaults; secrets are
+# injected from the container environment by the entrypoint and never saved.
+#
+# Required env (mapped by zeroclaw-entrypoint):
+#   DISCORD_BOT_TOKEN      -> channels.discord.neroka.bot_token
+#   ZAI_API_KEY            -> providers.models.custom.glm54.api_key
+#   NANO_GPT_API_KEY       -> inherited by photobooth/loupe/vox/reverie/mimic/muse
+#   DEEPINFRA_API_KEY      -> inherited by vox
+#   DISCORD_ALLOWED_USERS  -> peer_groups.owner.external_peers
+# Optional:
+#   NEROKA_DISCORD_GUILD_ID  restrict the bot to a guild (empty = all)
+#   NEROKA_DISCORD_CHANNEL_ID restrict to one channel (empty = all)
+
+[providers.models.custom.glm54]
+model = "glm-5.4"
+uri = "https://api.z.ai/api/coding/paas/v4"
+temperature = 0.9
+max_tokens = 2048
+timeout_secs = 120
+native_tools = true
+wire_api = "chat_completions"
+vision = false
+context_window = 1048576
+reasoning_effort_passthrough = true
+
+[agents.neroka]
+enabled = true
+model_provider = "custom.glm54"
+risk_profile = "neroka"
+runtime_profile = "neroka"
+channels = ["discord.neroka"]
+
+[agents.neroka.workspace]
+path = "/workspace"
+# Keep her inside /workspace. The mounted volume is her whole room.
+unrestricted_filesystem = false
+
+[agents.neroka.memory]
+backend = "none"
+
+[agents.neroka.precheck]
+enabled = false
+
+[channels.discord.neroka]
+enabled = true
+mention_only = false
+listen_to_bots = true
+stream_mode = "off"
+reaction_notifications = "off"
+slash_commands = false
+archive = false
+interrupt_on_new_message = false
+approval_timeout_secs = 5
+
+[peer_groups.owner]
+channel = "discord.neroka"
+external_peers = [] # @@DISCORD_ALLOWED_USERS@@
+
+# Supervised but hands-off for her own tools: she can read her workspace and
+# talk through her tools, but there is no shell, no reaction tool, no write
+# tool, no network tool beyond what photobooth/loupe/vox/mimic/reverie do
+# themselves. Workspace paths are enforced by path policy.
+[risk_profiles.neroka]
+level = "supervised"
+workspace_only = true
+require_approval_for_medium_risk = false
+block_high_risk_commands = true
+allowed_commands = []
+allowed_tools = [
+  "file_read",
+  "glob_search",
+  "photobooth",
+  "loupe",
+  "vox",
+  "reverie",
+  "mimic",
+]
+excluded_tools = []
+auto_approve = [
+  "file_read",
+  "glob_search",
+  "photobooth",
+  "loupe",
+  "vox",
+  "reverie",
+  "mimic",
+]
+always_ask = []
+sandbox_enabled = false
+# Nothing in the container env except what the tool binaries need themselves.
+shell_env_passthrough = [] # @@SHELL_ENV_PASSTHROUGH@@
+
+[risk_profiles.neroka.delegation_policy]
+mode = "forbidden"
+
+[runtime_profiles.neroka]
+agentic = true
+max_tool_iterations = 12
+max_actions_per_hour = 100
+max_cost_per_day_cents = 500
+shell_timeout_secs = 60
+compact_context = false
+parallel_tools = true
+deferred_builtin_tools = false
+max_system_prompt_chars = 20000
+max_tool_result_chars = 20000
+
+[runtime]
+reasoning_effort = "low"
+shell = "/bin/bash"
+
+[cost]
+enabled = false
+
+[memory]
+search_mode = "bm25"
+
+[web_search]
+enabled = false
+
+[gateway]
+host = "127.0.0.1"
+port = 42617
+require_pairing = true
+allow_public_bind = false
+web_dist_dir = "/usr/share/zeroclawlabs/web/dist"
+
+[tools]
+optional = [
+  "photobooth",
+  "loupe",
+  "vox",
+  "reverie",
+  "mimic",
+]
+
+[browser]
+enabled = false
+automation_enabled = false

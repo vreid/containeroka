@@ -1,0 +1,9 @@
+/vox
+/vox-garbled
+*.wav
+*.mp3
+*.ogg
+*.opus
+*.flac
+*.json
+!assets/**/*.json

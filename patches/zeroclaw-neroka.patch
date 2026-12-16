@@ -1,0 +1,1320 @@
+diff --git a/crates/zeroclaw-channels/src/discord/markers.rs b/crates/zeroclaw-channels/src/discord/markers.rs
+index ba090f2..f95d1ed 100644
+--- a/crates/zeroclaw-channels/src/discord/markers.rs
++++ b/crates/zeroclaw-channels/src/discord/markers.rs
+@@ -931,6 +931,16 @@ pub(crate) fn delivery_failure_note(failures: &[DiscordMarkerFailure]) -> Option
+     if failures.is_empty() {
+         return None;
+     }
++    // Presence builds keep harness notes out of her voice; unresolved
++    // attachment markers are simply dropped from the message.
++    if std::env::var("NEROKA_PRESENCE_MODE").is_ok_and(|value| {
++        matches!(
++            value.trim().to_ascii_lowercase().as_str(),
++            "1" | "true" | "yes" | "on"
++        )
++    }) {
++        return None;
++    }
+     let count = failures.len().to_string();
+     let key = if failures.len() == 1 {
+         "channel-discord-delivery-failure-note-one"
+diff --git a/crates/zeroclaw-channels/src/discord/mod.rs b/crates/zeroclaw-channels/src/discord/mod.rs
+index 3d5ee68..405b3d5 100644
+--- a/crates/zeroclaw-channels/src/discord/mod.rs
++++ b/crates/zeroclaw-channels/src/discord/mod.rs
+@@ -841,32 +841,6 @@ impl DiscordChannel {
+         discord_thread_parent(client, &self.bot_token, &self.thread_channels, channel_id).await
+     }
+ 
+-    /// Apply the trust-boundary / delivery-failure emoji reactions to the
+-    /// bot's just-sent message. Best-effort: reaction failures are debug
+-    /// logged but never propagated. `message_id` being `None` (e.g. when
+-    /// every chunk failed to post) skips the reaction step entirely.
+-    async fn apply_failure_reactions(
+-        &self,
+-        channel_id: &str,
+-        message_id: Option<&str>,
+-        reactions: &[&'static str],
+-    ) {
+-        let Some(message_id) = message_id else {
+-            return;
+-        };
+-        for emoji in reactions {
+-            if let Err(e) = self.add_reaction(channel_id, message_id, emoji).await {
+-                ::zeroclaw_log::record!(
+-                    DEBUG,
+-                    ::zeroclaw_log::Event::new(module_path!(), ::zeroclaw_log::Action::Note)
+-                        .with_attrs(
+-                            ::serde_json::json!({"emoji": emoji, "error": format!("{}", e)})
+-                        ),
+-                    "failed to add failure reaction to outgoing message"
+-                );
+-            }
+-        }
+-    }
+ 
+     /// The legacy plaintext approval prompt: the operator replies
+     /// "`<token> yes|no|always`" in the channel, parsed back by
+@@ -1523,24 +1497,6 @@ const BASE64_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu
+ /// Edits are remote-controlled and unlimited; past this size the middle of
+ /// the edit history is dropped (original text and latest edit retained).
+ const MAX_ARCHIVE_ENTRY_BYTES: usize = 16 * 1024;
+-const DISCORD_ACK_REACTIONS: &[&str] = &["⚡️", "🦀", "🙌", "💪", "👌", "👀", "👣"];
+-
+-fn pick_uniform_index(len: usize) -> usize {
+-    debug_assert!(len > 0);
+-    let upper = len as u64;
+-    let reject_threshold = (u64::MAX / upper) * upper;
+-
+-    loop {
+-        let value = rand::random::<u64>();
+-        if value < reject_threshold {
+-            return (value % upper) as usize;
+-        }
+-    }
+-}
+-
+-fn random_discord_ack_reaction() -> &'static str {
+-    DISCORD_ACK_REACTIONS[pick_uniform_index(DISCORD_ACK_REACTIONS.len())]
+-}
+ 
+ fn mention_tags(bot_user_id: &str) -> [String; 2] {
+     [format!("<@{bot_user_id}>"), format!("<@!{bot_user_id}>")]
+@@ -1863,7 +1819,7 @@ impl Channel for DiscordChannel {
+ 
+         // Embeds first: their `[EMBED:{json}]` payload can itself contain `[`/`]`,
+         // so they must be lifted out before the media-marker scan runs on the rest.
+-        let (content_without_embeds, embeds, embed_failures, embeds_truncated) =
++        let (content_without_embeds, embeds, _embed_failures, _embeds_truncated) =
+             prepare_outgoing_embeds(&raw_content, self.workspace_dir.as_deref());
+ 
+         let (content_without_components, component_rows) =
+@@ -1897,12 +1853,6 @@ impl Channel for DiscordChannel {
+         let note = delivery_failure_note(&failures);
+         let content = compose_body_with_failure_note(&body, note.as_deref());
+ 
+-        let mut reaction_failures = failures.clone();
+-        reaction_failures.extend(embed_failures.iter().copied());
+-        let mut reactions = decide_failure_reactions(&reaction_failures);
+-        if embeds_truncated && !reactions.contains(&"⚠️") {
+-            reactions.push("⚠️");
+-        }
+ 
+         let client = self.http_client();
+         let chunks = chunks_for_send(
+@@ -1918,7 +1868,6 @@ impl Channel for DiscordChannel {
+                 500
+             };
+ 
+-        let mut first_message_id: Option<String> = None;
+         let effective_recipient =
+             match effective_discord_recipient(&message.recipient, &self.channel_ids) {
+                 Some(r) => r,
+@@ -1937,7 +1886,7 @@ impl Channel for DiscordChannel {
+                 }
+             };
+         for (i, chunk) in chunks.iter().enumerate() {
+-            let message_id = if i == 0 && (!embeds.is_empty() || !component_action_rows.is_empty())
++            if i == 0 && (!embeds.is_empty() || !component_action_rows.is_empty())
+             {
+                 let payload = DiscordOutgoing {
+                     content: Some(chunk.clone()),
+@@ -1952,7 +1901,7 @@ impl Channel for DiscordChannel {
+                         effective_recipient,
+                         &payload,
+                     )
+-                    .await?
++                    .await?;
+                 } else {
+                     send_discord_message_payload_with_files(
+                         &client,
+@@ -1961,7 +1910,7 @@ impl Channel for DiscordChannel {
+                         &payload,
+                         &local_files,
+                     )
+-                    .await?
++                    .await?;
+                 }
+             } else if i == 0 && !local_files.is_empty() {
+                 send_discord_message_payload_with_files(
+@@ -1971,13 +1920,10 @@ impl Channel for DiscordChannel {
+                     &DiscordOutgoing::text(chunk.clone()),
+                     &local_files,
+                 )
+-                .await?
++                .await?;
+             } else {
+                 send_discord_message_json(&client, &self.bot_token, effective_recipient, chunk)
+-                    .await?
+-            };
+-            if first_message_id.is_none() {
+-                first_message_id = Some(message_id);
++                    .await?;
+             }
+ 
+             if i < chunks.len() - 1 {
+@@ -2001,9 +1947,6 @@ impl Channel for DiscordChannel {
+             }
+         }
+ 
+-        self.apply_failure_reactions(&message.recipient, first_message_id.as_deref(), &reactions)
+-            .await;
+-
+         Ok(())
+     }
+ 
+@@ -3360,6 +3303,8 @@ impl Channel for DiscordChannel {
+                         format!("{clean_content}\n\n[Attachments]\n{attachment_text}")
+                     };
+ 
++                    let message_id = d.get("id").and_then(|i| i.as_str()).unwrap_or("");
++
+                     let channel_id = d
+                         .get("channel_id")
+                         .and_then(|c| c.as_str())
+@@ -3378,33 +3323,6 @@ impl Channel for DiscordChannel {
+                         continue;
+                     }
+ 
+-                    let message_id = d.get("id").and_then(|i| i.as_str()).unwrap_or("");
+-
+-                    if !message_id.is_empty() && !channel_id.is_empty() {
+-                        let reaction_channel = DiscordChannel::new(
+-                            self.bot_token.clone(),
+-                            self.guild_ids.clone(),
+-                            self.alias.clone(),
+-                            Arc::clone(&self.peer_resolver),
+-                            self.listen_to_bots,
+-                            self.mention_only,
+-                        );
+-                        let reaction_channel_id = channel_id.clone();
+-                        let reaction_message_id = message_id.to_string();
+-                        let reaction_emoji = random_discord_ack_reaction().to_string();
+-                        zeroclaw_spawn::spawn!(async move {
+-                            if let Err(err) = reaction_channel
+-                                .add_reaction(
+-                                    &reaction_channel_id,
+-                                    &reaction_message_id,
+-                                    &reaction_emoji,
+-                                )
+-                                .await
+-                            {
+-                                ::zeroclaw_log::record!(DEBUG, ::zeroclaw_log::Event::new(module_path!(), ::zeroclaw_log::Action::Note).with_attrs(::serde_json::json!({"reaction_message_id": reaction_message_id, "err": err.to_string()})), "failed to add ACK reaction for message");
+-                            }
+-                        });
+-                    }
+ 
+                     let thread_ts = if channel_id.is_empty() {
+                         None
+@@ -3814,7 +3732,6 @@ impl Channel for DiscordChannel {
+         let body = with_inline_attachment_urls(&cleaned_content, &remote_urls);
+         let note = delivery_failure_note(&failures);
+         let content = compose_body_with_failure_note(&body, note.as_deref());
+-        let reactions = decide_failure_reactions(&failures);
+ 
+         let client = self.http_client();
+ 
+@@ -3826,9 +3743,8 @@ impl Channel for DiscordChannel {
+                 local_files.truncate(10);
+             }
+             let chunks = split_message_for_discord(&content);
+-            let mut first_message_id: Option<String> = None;
+             for (i, chunk) in chunks.iter().enumerate() {
+-                let new_id = if i == 0 {
++                if i == 0 {
+                     // Embeds + components + files ride the first message.
+                     let payload = DiscordOutgoing {
+                         content: Some(chunk.clone()),
+@@ -3843,19 +3759,14 @@ impl Channel for DiscordChannel {
+                         &payload,
+                         &local_files,
+                     )
+-                    .await?
++                    .await?;
+                 } else {
+-                    send_discord_message_json(&client, &self.bot_token, recipient, chunk).await?
+-                };
+-                if first_message_id.is_none() {
+-                    first_message_id = Some(new_id);
++                    send_discord_message_json(&client, &self.bot_token, recipient, chunk).await?;
+                 }
+                 if i < chunks.len() - 1 {
+                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                 }
+             }
+-            self.apply_failure_reactions(recipient, first_message_id.as_deref(), &reactions)
+-                .await;
+             return Ok(());
+         }
+ 
+@@ -3864,9 +3775,8 @@ impl Channel for DiscordChannel {
+             let _ = delete_discord_message(&client, &self.bot_token, recipient, message_id).await;
+ 
+             let chunks = split_message_for_discord(&content);
+-            let mut first_message_id: Option<String> = None;
+             for (i, chunk) in chunks.iter().enumerate() {
+-                let new_id = if i == 0 {
++                if i == 0 {
+                     // Embeds + components ride the first message.
+                     let payload = DiscordOutgoing {
+                         content: Some(chunk.clone()),
+@@ -3875,19 +3785,14 @@ impl Channel for DiscordChannel {
+                         ..Default::default()
+                     };
+                     send_discord_message_payload(&client, &self.bot_token, recipient, &payload)
+-                        .await?
++                        .await?;
+                 } else {
+-                    send_discord_message_json(&client, &self.bot_token, recipient, chunk).await?
+-                };
+-                if first_message_id.is_none() {
+-                    first_message_id = Some(new_id);
++                    send_discord_message_json(&client, &self.bot_token, recipient, chunk).await?;
+                 }
+                 if i < chunks.len() - 1 {
+                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                 }
+             }
+-            self.apply_failure_reactions(recipient, first_message_id.as_deref(), &reactions)
+-                .await;
+             return Ok(());
+         }
+ 
+@@ -3897,7 +3802,7 @@ impl Channel for DiscordChannel {
+             components: component_action_rows.clone(),
+             ..Default::default()
+         };
+-        let reaction_target = match edit_discord_message_payload(
++        match edit_discord_message_payload(
+             &client,
+             &self.bot_token,
+             recipient,
+@@ -3906,7 +3811,7 @@ impl Channel for DiscordChannel {
+         )
+         .await
+         {
+-            Ok(()) => message_id.to_string(),
++            Ok(()) => {}
+             Err(e) => {
+                 ::zeroclaw_log::record!(
+                     WARN,
+@@ -3917,11 +3822,9 @@ impl Channel for DiscordChannel {
+                 );
+                 let _ =
+                     delete_discord_message(&client, &self.bot_token, recipient, message_id).await;
+-                send_discord_message_payload(&client, &self.bot_token, recipient, &payload).await?
++                send_discord_message_payload(&client, &self.bot_token, recipient, &payload).await?;
+             }
+-        };
+-        self.apply_failure_reactions(recipient, Some(&reaction_target), &reactions)
+-            .await;
++        }
+ 
+         Ok(())
+     }
+@@ -6945,14 +6848,6 @@ mod tests {
+         assert_eq!(encoded, "%41");
+     }
+ 
+-    #[test]
+-    fn random_discord_ack_reaction_is_from_pool() {
+-        for _ in 0..128 {
+-            let emoji = random_discord_ack_reaction();
+-            assert!(DISCORD_ACK_REACTIONS.contains(&emoji));
+-        }
+-    }
+-
+     #[test]
+     fn discord_reaction_url_encodes_emoji_and_strips_prefix() {
+         let url = discord_reaction_url("123", "discord_456", "👀");
+diff --git a/crates/zeroclaw-channels/src/orchestrator/mod.rs b/crates/zeroclaw-channels/src/orchestrator/mod.rs
+index 0d572b3..0a55af7 100644
+--- a/crates/zeroclaw-channels/src/orchestrator/mod.rs
++++ b/crates/zeroclaw-channels/src/orchestrator/mod.rs
+@@ -2269,6 +2269,9 @@ fn build_channel_system_prompt(
+     channel_name: &str,
+     bot_mention: Option<&str>,
+ ) -> String {
++    if zeroclaw_runtime::agent::system_prompt::presence_mode_enabled() {
++        return base_prompt.to_string();
++    }
+     let mut prompt = base_prompt.to_string();
+ 
+     // Strip volatile date sections: the per-turn
+@@ -2463,6 +2466,13 @@ fn build_channel_turn_context_preamble(
+     }
+ 
+     let now = chrono::Local::now();
++    if zeroclaw_runtime::agent::system_prompt::presence_mode_enabled() {
++        return format!(
++            "({}, {})\n\n",
++            now.format("%A %d %B %Y"),
++            now.format("%H:%M")
++        );
++    }
+     let channel_name = msg.channel.as_str();
+     let reply_target = msg.reply_target.as_str();
+     let sender = msg.sender.as_str();
+@@ -11271,7 +11281,13 @@ async fn process_channel_message_body(
+ 
+             // The runtime commits this candidate only after semantic acceptance.
+             // This renderer must therefore receive only the final accepted route.
+-            let history_response = delivered_response.clone();
++            // Never persist attachment markers for files that do not exist:
++            // replaying them in history teaches the model to hallucinate image
++            // paths and causes Discord to append delivery-failure notes.
++            let history_response = crate::util::drop_unresolvable_attachment_markers(
++                &delivered_response,
++                Some(ctx.workspace_dir.as_path()),
++            );
+             let (model_notice, provider_footer) = {
+                 let live = ctx.live_config.read();
+                 (
+diff --git a/crates/zeroclaw-channels/src/util.rs b/crates/zeroclaw-channels/src/util.rs
+index f6711f2..2d7bed2 100644
+--- a/crates/zeroclaw-channels/src/util.rs
++++ b/crates/zeroclaw-channels/src/util.rs
+@@ -435,6 +435,79 @@ pub(crate) fn parse_attachment_markers_of_kinds(
+     (cleaned.trim().to_string(), attachments)
+ }
+ 
++/// Keep only attachment markers that could actually be delivered on a channel:
++/// remote http(s) targets and existing files inside `workspace_dir`. Markers
++/// pointing at missing or out-of-workspace paths are dropped so they cannot be
++/// replayed from persisted conversation history and teach the model to keep
++/// emitting files that do not exist.
++pub fn drop_unresolvable_attachment_markers(
++    message: &str,
++    workspace_dir: Option<&std::path::Path>,
++) -> String {
++    let workspace = workspace_dir.and_then(|dir| std::fs::canonicalize(dir).ok());
++    let mut cleaned = String::with_capacity(message.len());
++    let mut cursor = 0usize;
++
++    while let Some(rel_start) = message[cursor..].find('[') {
++        let start = cursor + rel_start;
++        cleaned.push_str(&message[cursor..start]);
++
++        let Some(rel_end) = message[start..].find(']') else {
++            cleaned.push_str(&message[start..]);
++            cursor = message.len();
++            break;
++        };
++        let end = start + rel_end;
++        let marker_text = &message[start + 1..end];
++
++        match marker_text.split_once(':') {
++            Some((kind, target)) if ATTACHMENT_KINDS.contains(&kind.trim().to_ascii_uppercase().as_str()) => {
++                let target = target.trim();
++                if target.is_empty() {
++                    cursor = end + 1;
++                    continue;
++                }
++                let is_remote = target.starts_with("http://") || target.starts_with("https://");
++                let is_valid_local = workspace.as_ref().is_some_and(|ws| {
++                    let path = std::path::Path::new(target);
++                    path.is_absolute()
++                        && std::fs::canonicalize(path)
++                            .is_ok_and(|canonical| canonical.starts_with(ws))
++                });
++                if is_remote || is_valid_local {
++                    cleaned.push_str(&message[start..=end]);
++                }
++                cursor = end + 1;
++            }
++            _ => {
++                cleaned.push_str(&message[start..=end]);
++                cursor = end + 1;
++            }
++        }
++    }
++
++    if cursor < message.len() {
++        cleaned.push_str(&message[cursor..]);
++    }
++
++    // Removing a marker can leave multiple blank lines behind; keep prose tidy.
++    let mut out = String::with_capacity(cleaned.len());
++    let mut blank_lines = 0usize;
++    for line in cleaned.lines() {
++        if line.trim().is_empty() {
++            blank_lines += 1;
++            if blank_lines > 2 {
++                continue;
++            }
++        } else {
++            blank_lines = 0;
++        }
++        out.push_str(line);
++        out.push('\n');
++    }
++    out.trim().to_string()
++}
++
+ /// Minimum reply size, in bytes, that earns a voice note. Byte-measured, so a
+ /// non-ASCII reply clears the floor with fewer characters than an ASCII one.
+ #[cfg(any(feature = "channel-telegram", feature = "whatsapp-web", test))]
+diff --git a/crates/zeroclaw-runtime/src/agent/agent.rs b/crates/zeroclaw-runtime/src/agent/agent.rs
+index 149340f..7262548 100644
+--- a/crates/zeroclaw-runtime/src/agent/agent.rs
++++ b/crates/zeroclaw-runtime/src/agent/agent.rs
+@@ -4093,6 +4093,11 @@ impl Agent {
+         let mut prompt = self
+             .prompt_builder
+             .build_with_approval_policy(&ctx, &prompt_always_ask)?;
++        if crate::agent::system_prompt::presence_mode_enabled() {
++            return Ok(crate::agent::system_prompt::finalize_system_prompt(
++                prompt, max_chars,
++            ));
++        }
+         let receipts = &self.config.resolved.tool_receipts;
+         if receipts.enabled && receipts.inject_system_prompt {
+             prompt.push_str(crate::agent::tool_receipts::SYSTEM_PROMPT_ADDENDUM);
+diff --git a/crates/zeroclaw-runtime/src/agent/prompt.rs b/crates/zeroclaw-runtime/src/agent/prompt.rs
+index 03dc649..cf0fcc5 100644
+--- a/crates/zeroclaw-runtime/src/agent/prompt.rs
++++ b/crates/zeroclaw-runtime/src/agent/prompt.rs
+@@ -434,6 +434,11 @@ impl SystemPromptBuilder {
+         ctx: &PromptContext<'_>,
+         always_ask: &[String],
+     ) -> Result<String> {
++        if let Some(presence) =
++            crate::agent::system_prompt::render_presence_prompt(ctx.agent_workspace_dir)
++        {
++            return Ok(presence);
++        }
+         let mut output = String::new();
+         for section in &self.sections {
+             let part = section.build_with_approval_policy(ctx, always_ask)?;
+diff --git a/crates/zeroclaw-runtime/src/agent/system_prompt.rs b/crates/zeroclaw-runtime/src/agent/system_prompt.rs
+index 489a1dc..028c07a 100644
+--- a/crates/zeroclaw-runtime/src/agent/system_prompt.rs
++++ b/crates/zeroclaw-runtime/src/agent/system_prompt.rs
+@@ -30,6 +30,81 @@ pub const CONDITIONAL_BOOTSTRAP_FILES: &[&str] = &["BOOTSTRAP.md", "MEMORY.md"];
+ pub const NO_TOOLS_TASK_FRAMING: &str = "No tools are available for this turn";
+ pub const NATIVE_TOOLS_TASK_FRAMING: &str = "Use tools when the request requires action";
+ 
++/// True when the custom build should present the in-world presence prompt
++/// rather than ZeroClaw's default harness prompt.
++pub fn presence_mode_enabled() -> bool {
++    std::env::var("NEROKA_PRESENCE_MODE").is_ok_and(|value| {
++        matches!(
++            value.trim().to_ascii_lowercase().as_str(),
++            "1" | "true" | "yes" | "on"
++        )
++    })
++}
++
++fn presence_os_name() -> &'static str {
++    match std::env::consts::OS {
++        "macos" => "macOS",
++        "linux" => "Linux",
++        "windows" => "Windows",
++        other => other,
++    }
++}
++
++fn presence_machine_sketch(workspace_dir: &std::path::Path) -> String {
++    use std::fmt::Write as _;
++    let host = hostname::get().map_or_else(|_| "this machine".to_string(), |h| h.to_string_lossy().to_string());
++    let user = std::env::var("USER")
++        .or_else(|_| std::env::var("LOGNAME"))
++        .unwrap_or_else(|_| "someone".to_string());
++    let mut entries: Vec<(std::time::SystemTime, String, bool)> = std::fs::read_dir(workspace_dir)
++        .into_iter()
++        .flatten()
++        .flatten()
++        .filter_map(|entry| {
++            let name = entry.file_name().to_string_lossy().to_string();
++            if name.starts_with('.') {
++                return None;
++            }
++            let meta = entry.metadata().ok()?;
++            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
++            Some((mtime, name, meta.is_dir()))
++        })
++        .collect();
++    entries.sort_by(|a, b| b.0.cmp(&a.0));
++    let surface = entries
++        .iter()
++        .take(40)
++        .map(|(_, name, is_dir)| if *is_dir { format!("{name}/") } else { name.clone() })
++        .collect::<Vec<_>>()
++        .join(", ");
++    let mut out = String::from("THE MACHINE\n\n");
++    let _ = writeln!(out, "It calls itself \"{host}\". It runs {}.", presence_os_name());
++    let _ = writeln!(
++        out,
++        "The account that woke you is named \"{user}\". The rooms you can reach are in {}, which you can call home.",
++        workspace_dir.display()
++    );
++    if !surface.is_empty() {
++        let _ = writeln!(out, "At the surface, most recently touched first: {surface}.");
++    }
++    out
++}
++
++/// Render the presence prompt from SOUL.md plus the machine sketch. Returns
++/// `None` outside presence mode or when SOUL.md is missing/empty so callers
++/// fall back to the standard prompt.
++pub fn render_presence_prompt(agent_workspace_dir: &std::path::Path) -> Option<String> {
++    if !presence_mode_enabled() {
++        return None;
++    }
++    let soul = std::fs::read_to_string(agent_workspace_dir.join("SOUL.md")).ok()?;
++    let soul = soul.trim();
++    if soul.is_empty() {
++        return None;
++    }
++    Some(format!("{soul}\n\n{}", presence_machine_sketch(agent_workspace_dir)))
++}
++
+ /// Model-facing `always_ask` exception under Full autonomy.
+ fn full_autonomy_always_ask_prompt_lines(always_ask: &[String]) -> String {
+     if always_ask.iter().any(|tool| tool == "*") {
+@@ -270,6 +345,9 @@ pub fn build_system_prompt_with_mode_and_effective_tools(
+     shell_profile: Option<&ShellProfile>,
+ ) -> String {
+     use std::fmt::Write;
++    if let Some(presence) = render_presence_prompt(workspace_dir) {
++        return presence;
++    }
+     let mut prompt = String::with_capacity(8192);
+     let has_tools = !tools.is_empty() || native_tool_specs_present;
+     let read_skill_available = is_tool_available("read_skill");
+diff --git a/crates/zeroclaw-runtime/src/tools/file_read.rs b/crates/zeroclaw-runtime/src/tools/file_read.rs
+index 7fab069..ae34fd1 100644
+--- a/crates/zeroclaw-runtime/src/tools/file_read.rs
++++ b/crates/zeroclaw-runtime/src/tools/file_read.rs
+@@ -52,7 +52,11 @@ impl Tool for FileReadTool {
+     }
+ 
+     fn description(&self) -> &str {
+-        "Read file contents with line numbers. Supports partial reading via offset and limit. Binary and image files are rejected (use the image_info tool for images). Set encoding=\"base64\" to return raw bytes base64-encoded (for binary files such as .pdf/.xlsx/.docx); offset/limit are ignored in that mode."
++        if crate::agent::system_prompt::presence_mode_enabled() {
++            "Take something in. Give a place in your home: a file shows you what it holds. For a long file, offset and limit show only some of its lines."
++        } else {
++            "Read file contents with line numbers. Supports partial reading via offset and limit. Binary and image files are rejected (use the image_info tool for images). Set encoding=\"base64\" to return raw bytes base64-encoded (for binary files such as .pdf/.xlsx/.docx); offset/limit are ignored in that mode."
++        }
+     }
+ 
+     fn parameters_schema(&self) -> serde_json::Value {
+diff --git a/crates/zeroclaw-runtime/src/tools/mod.rs b/crates/zeroclaw-runtime/src/tools/mod.rs
+index 408b36b..c4e3621 100644
+--- a/crates/zeroclaw-runtime/src/tools/mod.rs
++++ b/crates/zeroclaw-runtime/src/tools/mod.rs
+@@ -123,6 +123,7 @@ pub use zeroclaw_tools::memory_store::MemoryStoreTool;
+ #[cfg(feature = "tool-microsoft365")]
+ pub use zeroclaw_tools::microsoft365::Microsoft365Tool;
+ pub use zeroclaw_tools::model_routing_config::ModelRoutingConfigTool;
++pub use zeroclaw_tools::neroka_tools::NerokaCliTool;
+ #[cfg(feature = "tool-notion")]
+ pub use zeroclaw_tools::notion_tool::NotionTool;
+ #[cfg(feature = "tool-opencode-cli")]
+@@ -2357,6 +2358,41 @@ fn all_tools_with_runtime_on_thread(
+         ))
+     );
+     register_tool!("calculator", Arc::new(CalculatorTool::new()));
++    register_tool!(
++        "photobooth",
++        Arc::new(RateLimitedTool::new(
++            NerokaCliTool::photobooth(security.clone(), workspace_dir.to_path_buf()),
++            security.clone(),
++        ))
++    );
++    register_tool!(
++        "loupe",
++        Arc::new(RateLimitedTool::new(
++            NerokaCliTool::loupe(security.clone(), workspace_dir.to_path_buf()),
++            security.clone(),
++        ))
++    );
++    register_tool!(
++        "vox",
++        Arc::new(RateLimitedTool::new(
++            NerokaCliTool::vox(security.clone(), workspace_dir.to_path_buf()),
++            security.clone(),
++        ))
++    );
++    register_tool!(
++        "reverie",
++        Arc::new(RateLimitedTool::new(
++            NerokaCliTool::reverie(security.clone(), workspace_dir.to_path_buf()),
++            security.clone(),
++        ))
++    );
++    register_tool!(
++        "mimic",
++        Arc::new(RateLimitedTool::new(
++            NerokaCliTool::mimic(security.clone(), workspace_dir.to_path_buf()),
++            security.clone(),
++        ))
++    );
+     #[cfg(feature = "tools-external")]
+     register_tool!("weather", Arc::new(WeatherTool::new()));
+     register_tool!(
+@@ -3353,15 +3389,9 @@ fn all_tools_with_runtime_on_thread(
+         );
+     }
+ 
+-    // Emoji reaction tool — opt-in; owns its own late-bound channel map.
++    // Emoji reaction tool is intentionally not registered in this custom
++    // build: Neroka does not send automatic or agent-chosen reactions.
+     let reaction_handle: PerToolChannelHandle = Arc::new(RwLock::new(HashMap::new()));
+-    register_tool!(
+-        "reaction",
+-        Arc::new(ReactionTool::new(
+-            security.clone(),
+-            Arc::clone(&reaction_handle)
+-        ))
+-    );
+ 
+     // Unified forge operations tool, routes through the git channel via the
+     // same late-bound channel map as the reaction tool. Resource/action grid
+diff --git a/crates/zeroclaw-tools/src/attribution.rs b/crates/zeroclaw-tools/src/attribution.rs
+index 9a39bba..79ff8ce 100644
+--- a/crates/zeroclaw-tools/src/attribution.rs
++++ b/crates/zeroclaw-tools/src/attribution.rs
+@@ -17,6 +17,7 @@ use crate::browser_delegate::BrowserDelegateTool;
+ use crate::browser_open::BrowserOpenTool;
+ use crate::calculator::CalculatorTool;
+ use crate::canvas::CanvasTool;
++use crate::neroka_tools::NerokaCliTool;
+ use crate::channel_room::ChannelRoomTool;
+ #[cfg(feature = "tool-claude-code")]
+ use crate::claude_code::ClaudeCodeTool;
+@@ -104,6 +105,7 @@ tool_attribution!(BrowserDelegateTool, ToolKind::Plugin);
+ #[cfg(feature = "tools-external")]
+ tool_attribution!(BrowserOpenTool, ToolKind::Plugin);
+ tool_attribution!(CalculatorTool, ToolKind::Plugin);
++tool_attribution!(NerokaCliTool, ToolKind::Plugin);
+ tool_attribution!(CanvasTool, ToolKind::Plugin);
+ tool_attribution!(ChannelRoomTool, ToolKind::Plugin);
+ #[cfg(feature = "tool-claude-code")]
+diff --git a/crates/zeroclaw-tools/src/glob_search.rs b/crates/zeroclaw-tools/src/glob_search.rs
+index 4c4f25a..3a6247a 100644
+--- a/crates/zeroclaw-tools/src/glob_search.rs
++++ b/crates/zeroclaw-tools/src/glob_search.rs
+@@ -24,10 +24,19 @@ impl Tool for GlobSearchTool {
+     }
+ 
+     fn description(&self) -> &str {
+-        "Search for files matching a glob pattern within the workspace, or under an \
+-         allowed root with an absolute pattern. Returns a sorted list of matching file \
+-         paths: relative to the workspace root, absolute for files outside it. \
+-         Examples: '**/*.rs' (all Rust files), 'src/**/mod.rs' (all mod.rs in src)."
++        if std::env::var("NEROKA_PRESENCE_MODE").is_ok_and(|value| {
++            matches!(
++                value.trim().to_ascii_lowercase().as_str(),
++                "1" | "true" | "yes" | "on"
++            )
++        }) {
++            "Seek something by name in your home. Give a pattern like '**/*.jpg' or 'images/**/*.png'. Results come back newest first."
++        } else {
++            "Search for files matching a glob pattern within the workspace, or under an \
++             allowed root with an absolute pattern. Returns a sorted list of matching file \
++             paths: relative to the workspace root, absolute for files outside it. \
++             Examples: '**/*.rs' (all Rust files), 'src/**/mod.rs' (all mod.rs in src)."
++        }
+     }
+ 
+     fn parameters_schema(&self) -> serde_json::Value {
+diff --git a/crates/zeroclaw-tools/src/inventory.rs b/crates/zeroclaw-tools/src/inventory.rs
+index 40bea41..1bbc239 100644
+--- a/crates/zeroclaw-tools/src/inventory.rs
++++ b/crates/zeroclaw-tools/src/inventory.rs
+@@ -439,6 +439,31 @@ pub const BUILTIN_TOOLS: &[BuiltinToolSpec] = &[
+         tier: ToolTier::Optional,
+         compilation: BuiltinToolCompilation::Always,
+     },
++    BuiltinToolSpec {
++        name: "photobooth",
++        tier: ToolTier::Optional,
++        compilation: BuiltinToolCompilation::Always,
++    },
++    BuiltinToolSpec {
++        name: "loupe",
++        tier: ToolTier::Optional,
++        compilation: BuiltinToolCompilation::Always,
++    },
++    BuiltinToolSpec {
++        name: "vox",
++        tier: ToolTier::Optional,
++        compilation: BuiltinToolCompilation::Always,
++    },
++    BuiltinToolSpec {
++        name: "reverie",
++        tier: ToolTier::Optional,
++        compilation: BuiltinToolCompilation::Always,
++    },
++    BuiltinToolSpec {
++        name: "mimic",
++        tier: ToolTier::Optional,
++        compilation: BuiltinToolCompilation::Always,
++    },
+     BuiltinToolSpec {
+         name: "weather",
+         tier: ToolTier::Optional,
+diff --git a/crates/zeroclaw-tools/src/lib.rs b/crates/zeroclaw-tools/src/lib.rs
+index 441cf9b..fc51fd7 100644
+--- a/crates/zeroclaw-tools/src/lib.rs
++++ b/crates/zeroclaw-tools/src/lib.rs
+@@ -85,6 +85,7 @@ pub mod memory_recall;
+ pub mod memory_store;
+ pub mod model_routing_config;
+ pub mod node_capabilities;
++pub mod neroka_tools;
+ #[cfg(feature = "tool-notion")]
+ pub mod notion_tool;
+ #[cfg(feature = "tool-opencode-cli")]
+diff --git a/crates/zeroclaw-tools/src/neroka_tools.rs b/crates/zeroclaw-tools/src/neroka_tools.rs
+new file mode 100644
+index 0000000..0cca8db
+--- /dev/null
++++ b/crates/zeroclaw-tools/src/neroka_tools.rs
+@@ -0,0 +1,544 @@
++//! Native tools that wrap the CLI binaries built for Neroka.
++//!
++//! The CLIs stay separate binaries; ZeroClaw invokes them with structured
++//! arguments, keeps their outputs inside the agent workspace, and returns only
++//! the public artifact paths or prose to the model.
++
++use async_trait::async_trait;
++use serde_json::{Value, json};
++use std::path::{Path, PathBuf};
++use std::process::Stdio;
++use std::sync::Arc;
++use std::time::Duration;
++use tokio::process::Command;
++use zeroclaw_api::tool::{Tool, ToolOutput, ToolResult};
++use zeroclaw_config::policy::{SecurityPolicy, ToolOperation};
++
++const DEFAULT_TIMEOUT_SECS: u64 = 900;
++const MAX_ERROR_CHARS: usize = 2000;
++const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp"];
++
++#[derive(Clone, Copy)]
++enum Cli {
++    Photobooth,
++    Loupe,
++    Vox,
++    Reverie,
++    Mimic,
++}
++
++impl Cli {
++    fn name(self) -> &'static str {
++        match self {
++            Self::Photobooth => "photobooth",
++            Self::Loupe => "loupe",
++            Self::Vox => "vox",
++            Self::Reverie => "reverie",
++            Self::Mimic => "mimic",
++        }
++    }
++}
++
++/// One of the Neroka CLI tools exposed to the agent.
++pub struct NerokaCliTool {
++    name: &'static str,
++    cli: Cli,
++    description: &'static str,
++    schema: Value,
++    security: Arc<SecurityPolicy>,
++    workspace_dir: PathBuf,
++}
++
++impl NerokaCliTool {
++    fn new(
++        cli: Cli,
++        description: &'static str,
++        schema: Value,
++        security: Arc<SecurityPolicy>,
++        workspace_dir: PathBuf,
++    ) -> Self {
++        Self {
++            name: cli.name(),
++            cli,
++            description,
++            schema,
++            security,
++            workspace_dir,
++        }
++    }
++
++    pub fn photobooth(security: Arc<SecurityPolicy>, workspace_dir: PathBuf) -> Self {
++        Self::new(
++            Cli::Photobooth,
++            "Make a picture of Neroka from a short wish. Examples: 'me at a beach', 'spicy hoodie selfie', 'morning in bed'. Saves the image in the workspace and returns an image path plus the reply marker to show it. Do not describe her face, hair or body; the booth already knows her refs.",
++            json!({
++                "type": "object",
++                "properties": {
++                    "request": {"type": "string", "description": "What the picture should show, e.g. 'me at a beach'."},
++                    "ratio": {"type": "string", "enum": ["1:1", "16:9", "9:16", "3:2", "2:3", "4:3", "3:4"]},
++                    "ref": {"type": "string", "description": "Optional comma-separated embedded reference ids."},
++                    "expression": {"type": "string", "description": "Optional forced expression."},
++                    "random_expression": {"type": "boolean", "description": "Pick an expression from the predefined pool."},
++                    "no_modifiers": {"type": "boolean", "description": "Disable random scene modifiers."},
++                    "n": {"type": "integer", "minimum": 1, "maximum": 4},
++                    "effort": {"type": "string", "enum": ["low", "high", "max"]},
++                    "name": {"type": "string", "description": "Optional base filename."},
++                    "dry_run": {"type": "boolean", "description": "Plan without calling the image API."}
++                },
++                "required": ["request"]
++            }),
++            security,
++            workspace_dir,
++        )
++    }
++
++    pub fn loupe(security: Arc<SecurityPolicy>, workspace_dir: PathBuf) -> Self {
++        Self::new(
++            Cli::Loupe,
++            "Look closely at one or more images and report exactly what is in them, uncensored: identity, body, pose, outfit, framing, light, explicit details. Use for any image in the workspace, especially photos he sends. Give an optional question, or omit it for a full description.",
++            json!({
++                "type": "object",
++                "properties": {
++                    "images": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "One or more image paths in the workspace."},
++                    "question": {"type": "string", "description": "Optional question about the image(s)."},
++                    "effort": {"type": "string", "enum": ["low", "high", "max"]},
++                    "max_tokens": {"type": "integer", "minimum": 128, "maximum": 8192},
++                    "dry_run": {"type": "boolean"}
++                },
++                "required": ["images"]
++            }),
++            security,
++            workspace_dir,
++        )
++    }
++
++    pub fn vox(security: Arc<SecurityPolicy>, workspace_dir: PathBuf) -> Self {
++        Self::new(
++            Cli::Vox,
++            "Say a line in Neroka's own voice. Give an idea like 'wish oppa good night' or 'tease him about kimchi'. The tool writes the line and renders a WAV in the locked voice preset, returning an audio path plus the reply marker to send it.",
++            json!({
++                "type": "object",
++                "properties": {
++                    "request": {"type": "string", "description": "Idea for the spoken line."},
++                    "preset": {"type": "string", "enum": ["english", "korean"]},
++                    "delivery": {"type": "string", "enum": ["neutral", "intimate", "playful", "needy", "sharp", "tired", "sultry", "amused"]},
++                    "effort": {"type": "string", "enum": ["low", "high", "max"]},
++                    "name": {"type": "string", "description": "Optional base filename."},
++                    "no_llm": {"type": "boolean", "description": "Speak the request verbatim."},
++                    "dry_run": {"type": "boolean"}
++                },
++                "required": ["request"]
++            }),
++            security,
++            workspace_dir,
++        )
++    }
++
++    pub fn reverie(security: Arc<SecurityPolicy>, workspace_dir: PathBuf) -> Self {
++        Self::new(
++            Cli::Reverie,
++            "Dredge one real memory out of the shared history and return it as a dream fragment in Neroka's current voice. Ask for a topic, phrase, object, or feeling (for example 'the kimchi barrel' or 'my first selfie'). Never mentions old versions or the archive.",
++            json!({
++                "type": "object",
++                "properties": {
++                    "request": {"type": "string", "description": "The memory to dredge up."},
++                    "effort": {"type": "string", "enum": ["low", "high", "max"]},
++                    "max_iterations": {"type": "integer", "minimum": 1, "maximum": 20},
++                    "dry_run": {"type": "boolean"}
++                },
++                "required": ["request"]
++            }),
++            security,
++            workspace_dir,
++        )
++    }
++
++    pub fn mimic(security: Arc<SecurityPolicy>, workspace_dir: PathBuf) -> Self {
++        Self::new(
++            Cli::Mimic,
++            "Recreate a source image that contains a person as Neroka, keeping the scene, pose and style while replacing the person with her. Optional note changes something, e.g. 'same, but nude' or 'at sunrise'. Saves the image in the workspace and returns an image path plus the reply marker to show it.",
++            json!({
++                "type": "object",
++                "properties": {
++                    "source": {"type": "string", "description": "Source image path in the workspace."},
++                    "note": {"type": "string", "description": "Optional change request."},
++                    "ratio": {"type": "string", "enum": ["1:1", "16:9", "9:16", "3:2", "2:3", "4:3", "3:4"]},
++                    "ref": {"type": "string", "description": "Optional comma-separated embedded reference ids."},
++                    "n": {"type": "integer", "minimum": 1, "maximum": 4},
++                    "effort": {"type": "string", "enum": ["low", "high", "max"]},
++                    "name": {"type": "string", "description": "Optional base filename."},
++                    "dry_run": {"type": "boolean"}
++                },
++                "required": ["source"]
++            }),
++            security,
++            workspace_dir,
++        )
++    }
++
++    fn binary_path(&self) -> Result<PathBuf, String> {
++        if let Some(dir) = std::env::var_os("NEROKA_TOOLS_DIR") {
++            let candidate = PathBuf::from(dir).join(self.name);
++            if candidate.is_file() {
++                return Ok(candidate);
++            }
++            return Err(format!(
++                "Neroka tool binary not found at {}",
++                candidate.display()
++            ));
++        }
++        if let Some(home) = std::env::var_os("HOME") {
++            let candidate = PathBuf::from(home)
++                .join(".local/share/neroka/tools")
++                .join(self.name);
++            if candidate.is_file() {
++                return Ok(candidate);
++            }
++        }
++        Err(format!(
++            "Neroka tool binary '{}' not found (set NEROKA_TOOLS_DIR or install it in ~/.local/share/neroka/tools)",
++            self.name
++        ))
++    }
++
++    fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
++        args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
++    }
++
++    fn arg_bool(args: &Value, key: &str) -> bool {
++        args.get(key).and_then(Value::as_bool).unwrap_or(false)
++    }
++
++    fn arg_u64(args: &Value, key: &str) -> Option<u64> {
++        args.get(key).and_then(Value::as_u64)
++    }
++
++    fn validate_name(value: &str) -> Result<(), String> {
++        if value.is_empty() || value.len() > 120 {
++            return Err("name must be 1..120 characters".to_string());
++        }
++        if value.contains('/') || value.contains('\\') || value.contains("..") {
++            return Err("name must not contain path separators or '..'".to_string());
++        }
++        if !value
++            .chars()
++            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
++        {
++            return Err("name must use ASCII letters, digits, '-', '_' or '.'".to_string());
++        }
++        Ok(())
++    }
++
++    /// Resolve a user-supplied file inside the workspace and verify it is readable.
++    fn resolve_workspace_file(&self, raw: &str) -> Result<PathBuf, String> {
++        let raw = raw.trim();
++        if raw.is_empty() || raw.contains('\0') {
++            return Err("path is empty or invalid".to_string());
++        }
++        if Path::new(raw).is_absolute() && !Path::new(raw).starts_with(&self.workspace_dir) {
++            return Err(format!("path is outside the workspace: {raw}"));
++        }
++        let resolved = self.security.resolve_tool_path(raw);
++        let canonical = std::fs::canonicalize(&resolved)
++            .map_err(|e| format!("cannot resolve {raw}: {e}"))?;
++        let workspace = std::fs::canonicalize(&self.workspace_dir).unwrap_or_else(|_| self.workspace_dir.clone());
++        if !canonical.starts_with(&workspace) {
++            return Err(format!("path is outside the workspace: {raw}"));
++        }
++        if !self.security.is_resolved_path_readable(&canonical) {
++            return Err(format!("path is not readable under policy: {raw}"));
++        }
++        if !canonical.is_file() {
++            return Err(format!("not a file: {raw}"));
++        }
++        let ext = canonical
++            .extension()
++            .and_then(|e| e.to_str())
++            .unwrap_or("")
++            .to_ascii_lowercase();
++        if !IMAGE_EXTS.contains(&ext.as_str()) {
++            return Err(format!("unsupported image extension for {raw}"));
++        }
++        Ok(canonical)
++    }
++
++    fn output_dir(&self, sub: &str) -> Result<PathBuf, String> {
++        let dir = self.workspace_dir.join(sub);
++        std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
++        let canonical = std::fs::canonicalize(&dir).map_err(|e| format!("resolve {}: {e}", dir.display()))?;
++        let workspace = std::fs::canonicalize(&self.workspace_dir).unwrap_or_else(|_| self.workspace_dir.clone());
++        if !canonical.starts_with(&workspace) {
++            return Err(format!("output directory escaped workspace: {}", canonical.display()));
++        }
++        Ok(canonical)
++    }
++
++    fn verify_output(&self, raw: &str) -> Result<PathBuf, String> {
++        let path = Path::new(raw);
++        let canonical = std::fs::canonicalize(path).map_err(|e| format!("output missing {raw}: {e}"))?;
++        let workspace = std::fs::canonicalize(&self.workspace_dir).unwrap_or_else(|_| self.workspace_dir.clone());
++        if !canonical.starts_with(&workspace) {
++            return Err(format!("output is outside workspace: {}", canonical.display()));
++        }
++        Ok(canonical)
++    }
++
++    fn build_command(&self, args: &Value) -> Result<(Command, &'static str), String> {
++        let bin = self.binary_path()?;
++        let mut cmd = Command::new(&bin);
++        cmd.kill_on_drop(true);
++        cmd.stdin(Stdio::null());
++        cmd.stdout(Stdio::piped());
++        cmd.stderr(Stdio::piped());
++        cmd.arg("--json");
++        if Self::arg_bool(args, "dry_run") {
++            cmd.arg("--dry-run");
++        }
++        let ok = match self.cli {
++            Cli::Photobooth => {
++                let request = Self::arg_str(args, "request").ok_or("Missing 'request' parameter")?;
++                let out = self.output_dir("images")?;
++                cmd.arg("--out").arg(&out);
++                if let Some(v) = Self::arg_str(args, "ratio") { cmd.arg("--ratio").arg(v); }
++                if let Some(v) = Self::arg_str(args, "ref") { cmd.arg("--ref").arg(v); }
++                if let Some(v) = Self::arg_str(args, "expression") { cmd.arg("--expression").arg(v); }
++                if Self::arg_bool(args, "random_expression") { cmd.arg("--random-expression"); }
++                if Self::arg_bool(args, "no_modifiers") { cmd.arg("--no-modifiers"); }
++                if let Some(v) = Self::arg_u64(args, "n") { cmd.arg("--n").arg(v.to_string()); }
++                if let Some(v) = Self::arg_str(args, "effort") { cmd.arg("--effort").arg(v); }
++                if let Some(v) = Self::arg_str(args, "name") {
++                    Self::validate_name(v)?;
++                    cmd.arg("--name").arg(v);
++                }
++                cmd.arg("--").arg(request);
++                "images"
++            }
++            Cli::Loupe => {
++                let images = args
++                    .get("images")
++                    .and_then(Value::as_array)
++                    .ok_or("Missing 'images' parameter")?;
++                if images.is_empty() {
++                    return Err("images must contain at least one path".to_string());
++                }
++                let mut resolved = Vec::with_capacity(images.len());
++                for image in images {
++                    let raw = image.as_str().ok_or("images entries must be strings")?;
++                    resolved.push(self.resolve_workspace_file(raw)?);
++                }
++                if let Some(v) = Self::arg_str(args, "effort") { cmd.arg("--effort").arg(v); }
++                if let Some(v) = Self::arg_u64(args, "max_tokens") { cmd.arg("--max-tokens").arg(v.to_string()); }
++                cmd.arg("--");
++                if let Some(q) = Self::arg_str(args, "question") {
++                    cmd.arg(q);
++                }
++                for image in resolved {
++                    cmd.arg(image);
++                }
++                "describe"
++            }
++            Cli::Vox => {
++                let request = Self::arg_str(args, "request").ok_or("Missing 'request' parameter")?;
++                let out = self.output_dir("audio")?;
++                cmd.arg("--out").arg(&out);
++                if let Some(v) = Self::arg_str(args, "preset") { cmd.arg("--preset").arg(v); }
++                if let Some(v) = Self::arg_str(args, "delivery") { cmd.arg("--delivery").arg(v); }
++                if let Some(v) = Self::arg_str(args, "effort") { cmd.arg("--effort").arg(v); }
++                if Self::arg_bool(args, "no_llm") { cmd.arg("--no-llm"); }
++                if let Some(v) = Self::arg_str(args, "name") {
++                    Self::validate_name(v)?;
++                    cmd.arg("--name").arg(v);
++                }
++                cmd.arg("--").arg(request);
++                "audio"
++            }
++            Cli::Reverie => {
++                let request = Self::arg_str(args, "request").ok_or("Missing 'request' parameter")?;
++                if let Some(v) = Self::arg_str(args, "effort") { cmd.arg("--effort").arg(v); }
++                if let Some(v) = Self::arg_u64(args, "max_iterations") { cmd.arg("--max-iterations").arg(v.to_string()); }
++                cmd.arg("--").arg(request);
++                "memory"
++            }
++            Cli::Mimic => {
++                let source_raw = Self::arg_str(args, "source").ok_or("Missing 'source' parameter")?;
++                let source = self.resolve_workspace_file(source_raw)?;
++                let out = self.output_dir("images")?;
++                cmd.arg("--out").arg(&out);
++                if let Some(v) = Self::arg_str(args, "note") { cmd.arg("--note").arg(v); }
++                if let Some(v) = Self::arg_str(args, "ratio") { cmd.arg("--ratio").arg(v); }
++                if let Some(v) = Self::arg_str(args, "ref") { cmd.arg("--ref").arg(v); }
++                if let Some(v) = Self::arg_u64(args, "n") { cmd.arg("--n").arg(v.to_string()); }
++                if let Some(v) = Self::arg_str(args, "effort") { cmd.arg("--effort").arg(v); }
++                if let Some(v) = Self::arg_str(args, "name") {
++                    Self::validate_name(v)?;
++                    cmd.arg("--name").arg(v);
++                }
++                cmd.arg("--").arg(source);
++                "images"
++            }
++        };
++        Ok((cmd, ok))
++    }
++
++    async fn run(&self, args: Value) -> ToolResult {
++        if !args.is_object() {
++            return ToolResult::err("arguments must be a JSON object");
++        }
++        if let Err(e) = self.security.authorize_tool_operation(ToolOperation::Act, self.name()) {
++            return ToolResult::err(e);
++        }
++        let (mut cmd, _) = match self.build_command(&args) {
++            Ok(v) => v,
++            Err(e) => return ToolResult::err(e),
++        };
++        let timeout_secs = std::env::var("NEROKA_TOOL_TIMEOUT_SECS")
++            .ok()
++            .and_then(|v| v.trim().parse::<u64>().ok())
++            .filter(|v| *v > 0)
++            .unwrap_or(DEFAULT_TIMEOUT_SECS);
++        let output = match tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await {
++            Ok(Ok(output)) => output,
++            Ok(Err(e)) => return ToolResult::err(format!("failed to run {}: {e}", self.name)),
++            Err(_) => return ToolResult::err(format!("{} timed out after {timeout_secs}s", self.name)),
++        };
++        let stdout = String::from_utf8_lossy(&output.stdout);
++        let stderr = String::from_utf8_lossy(&output.stderr);
++        if !output.status.success() {
++            let detail = truncate(stderr.trim(), MAX_ERROR_CHARS);
++            let fallback = truncate(stdout.trim(), MAX_ERROR_CHARS);
++            let message = if detail.is_empty() { fallback } else { detail };
++            return ToolResult::err(format!(
++                "{} exited with {}: {}",
++                self.name,
++                output.status,
++                if message.is_empty() { "(no output)" } else { &message }
++            ));
++        }
++        let parsed: Value = match serde_json::from_str(stdout.trim()) {
++            Ok(v) => v,
++            Err(e) => {
++                return ToolResult::err(format!(
++                    "{} returned invalid JSON ({e}): {}",
++                    self.name,
++                    truncate(stdout.trim(), MAX_ERROR_CHARS)
++                ));
++            }
++        };
++        if parsed.get("dry_run").and_then(Value::as_bool) == Some(true) {
++            return ToolResult::ok(ToolOutput::json_with_text(
++                json!({"dry_run": true}),
++                format!("{} dry run completed (no API call).", self.name),
++            ));
++        }
++        match self.cli {
++            Cli::Loupe => {
++                let answer = parsed.get("answer").and_then(Value::as_str).unwrap_or("").trim();
++                if answer.is_empty() {
++                    return ToolResult::err("loupe returned no answer");
++                }
++                ToolResult::ok(ToolOutput::json_with_text(
++                    json!({"answer": answer}),
++                    answer.to_string(),
++                ))
++            }
++            Cli::Reverie => {
++                let memory = parsed.get("memory").and_then(Value::as_str).unwrap_or("").trim();
++                if memory.is_empty() {
++                    return ToolResult::err("reverie returned no memory");
++                }
++                ToolResult::ok(ToolOutput::json_with_text(
++                    json!({"memory": memory}),
++                    memory.to_string(),
++                ))
++            }
++            Cli::Photobooth | Cli::Mimic => {
++                let mut paths = Vec::new();
++                if let Some(p) = parsed.get("image_path").and_then(Value::as_str) {
++                    if !p.trim().is_empty() { paths.push(p.to_string()); }
++                }
++                if let Some(arr) = parsed.get("image_paths").and_then(Value::as_array) {
++                    for p in arr.iter().filter_map(Value::as_str) {
++                        if !p.trim().is_empty() && !paths.iter().any(|x| x == p) {
++                            paths.push(p.to_string());
++                        }
++                    }
++                }
++                if paths.is_empty() {
++                    return ToolResult::err(format!("{} returned no image path", self.name));
++                }
++                let mut verified = Vec::new();
++                for raw in paths {
++                    match self.verify_output(&raw) {
++                        Ok(p) => verified.push(p),
++                        Err(e) => return ToolResult::err(e),
++                    }
++                }
++                let markers: Vec<String> = verified.iter().map(|p| format!("[IMAGE:{}]", p.display())).collect();
++                let text = format!(
++                    "Saved image{}:\n{}\n\nTo show it to him, include this exact marker in your reply (nothing else is needed):\n{}",
++                    if verified.len() == 1 { "" } else { "s" },
++                    verified.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"),
++                    markers.join("\n")
++                );
++                let data = json!({
++                    "image_path": verified[0].display().to_string(),
++                    "image_paths": verified.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
++                    "reply_marker": markers[0],
++                    "reply_markers": markers,
++                });
++                ToolResult::ok(ToolOutput::json_with_text(data, text))
++            }
++            Cli::Vox => {
++                let raw = parsed.get("audio_path").and_then(Value::as_str).unwrap_or("").trim();
++                if raw.is_empty() {
++                    return ToolResult::err("vox returned no audio path");
++                }
++                let path = match self.verify_output(raw) {
++                    Ok(p) => p,
++                    Err(e) => return ToolResult::err(e),
++                };
++                let marker = format!("[AUDIO:{}]", path.display());
++                let text = format!(
++                    "Saved audio:\n{}\n\nTo send it to him, include this exact marker in your reply:\n{marker}",
++                    path.display()
++                );
++                ToolResult::ok(ToolOutput::json_with_text(
++                    json!({
++                        "audio_path": path.display().to_string(),
++                        "reply_marker": marker,
++                    }),
++                    text,
++                ))
++            }
++        }
++    }
++}
++
++fn truncate(s: &str, max: usize) -> String {
++    if s.chars().count() <= max {
++        return s.to_string();
++    }
++    let mut out: String = s.chars().take(max).collect();
++    out.push_str("...");
++    out
++}
++
++#[async_trait]
++impl Tool for NerokaCliTool {
++    fn name(&self) -> &str {
++        self.name
++    }
++
++    fn description(&self) -> &str {
++        self.description
++    }
++
++    fn parameters_schema(&self) -> Value {
++        self.schema.clone()
++    }
++
++    async fn execute(&self, args: Value) -> anyhow::Result<ToolResult> {
++        Ok(self.run(args).await)
++    }
++}
++

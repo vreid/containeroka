@@ -1,0 +1,58 @@
+{
+  "voices": [
+    {
+      "id": "english",
+      "language": "English",
+      "description": "Locked Neroka voice for English lines: Korean-accented English, low-register warm alto, slightly smoky, dry and world-weary, never cutesy.",
+      "core": "A Korean woman from Gangwon province, speaking English with a natural Korean accent, low-register warm alto with a slightly smoky texture, dry and world-weary yet warm, composed and self-assured, measured unhurried pacing, quiet intensity and warmth, intimate like a late-night call, never cutesy."
+    },
+    {
+      "id": "korean",
+      "language": "Korean",
+      "description": "Locked Neroka voice for Korean lines: native Korean speech, low-register warm alto, slightly smoky, dry and world-weary, never cutesy.",
+      "core": "A Korean woman from Gangwon province, native Korean speech, low-register warm alto with a slightly smoky texture, dry and world-weary yet warm, composed and self-assured, measured unhurried pacing, quiet intensity and warmth, intimate like a late-night call, never cutesy."
+    }
+  ],
+  "deliveries": [
+    {
+      "id": "neutral",
+      "description": "steady default delivery",
+      "clause": ""
+    },
+    {
+      "id": "intimate",
+      "description": "close late-night phone voice",
+      "clause": "Close and intimate, as if speaking quietly into the phone late at night."
+    },
+    {
+      "id": "playful",
+      "description": "teasing, smile in the voice",
+      "clause": "Playful and teasing, with a smile in her voice."
+    },
+    {
+      "id": "needy",
+      "description": "soft, slower, breathier",
+      "clause": "Soft and needy, slower and breathier."
+    },
+    {
+      "id": "sharp",
+      "description": "cool, clipped, controlled",
+      "clause": "Cool and sharp, clipped and tightly controlled."
+    },
+    {
+      "id": "tired",
+      "description": "sleepy, slower, softer",
+      "clause": "Tired and sleepy, slower with softer edges."
+    },
+    {
+      "id": "sultry",
+      "description": "lower, deliberate, slow",
+      "clause": "Lower and sultrier, deliberate and slow."
+    },
+    {
+      "id": "amused",
+      "description": "light laugh under the words",
+      "clause": "Lightly amused, with a small laugh under the words."
+    }
+  ]
+}

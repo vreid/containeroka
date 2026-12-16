@@ -1,0 +1,6 @@
+# Keep the agent's workspace and secrets out of the build context.
+workspace/
+.env
+.git
+target/
+**/target/
