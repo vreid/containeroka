@@ -138,28 +138,21 @@ the daemon's environment. `zeroclaw agent` refuses to run next to the daemon.
 - The gateway listens on `127.0.0.1:42617` inside the container only; no ports
   are published.
 
-## Updating / repinning
+## Updating
 
 Nothing is vendored: the Dockerfile downloads upstream ZeroClaw and each tool
-from GitHub at a pinned commit and verifies the tarball SHA-256 before
-building.
-
-- **ZeroClaw:** `ZEROCLAW_COMMIT` + `ZEROCLAW_SOURCE_SHA256`, plus the patch in
-  `patches/`.
-- **Tools:** `PHOTOBOOTH_COMMIT`/`PHOTOBOOTH_SHA256`, `LOUPE_*`, `MIMIC_*`,
-  `VOX_*`, `REVERIE_*`, `MUSE_*`.
-
-To move a tool to a new commit, update its commit and checksum:
+from the `master` branch of its GitHub repository at build time, then builds
+them. Repinning to a specific commit is just an optional override:
 
 ```sh
-commit=$(git -C ../photobooth-rs rev-parse HEAD)
-curl -fsSL -o /tmp/pb.tar.gz \
-  "https://github.com/vreid/photobooth-rs/archive/${commit}.tar.gz"
-sha256sum /tmp/pb.tar.gz
+docker compose build \
+  --build-arg TOOL_BRANCH=<commit-or-branch> \
+  --build-arg ZEROCLAW_BRANCH=<commit-or-branch>
 ```
 
-If you change the ZeroClaw commit, refresh the patch and tarball checksum, then
-update `ZEROCLAW_COMMIT` / `ZEROCLAW_SOURCE_SHA256`.
+`TOOL_BRANCH` applies to all six tools (`photobooth-rs`, `loupe-rs`, `muse-rs`,
+`mimic`, `vox`, `reverie`); `ZEROCLAW_BRANCH` applies to upstream ZeroClaw.
+The ZeroClaw patch in `patches/` must apply to the selected branch/commit.
 
 ## Notes
 

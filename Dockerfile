@@ -7,46 +7,23 @@
 #   docker compose up -d --build
 #
 # Only /workspace persists. See README.md.
-ARG ZEROCLAW_REPO=https://github.com/zeroclaw-labs/zeroclaw.git
-ARG ZEROCLAW_COMMIT=40066d6e96bda5908f211c26cfdf07f57733bdf5
-ARG ZEROCLAW_SOURCE_SHA256=c1b3ff72c1aeceef5d38abb14a4d54dd3c46c9a9a57ed9d092a325ee695a5fbf
-ARG PHOTOBOOTH_COMMIT=baade10db1f4473c0ae1bbc96c3c7bb788de92e3
-ARG PHOTOBOOTH_SHA256=0a34158d2fedb3a2296f2e40e7953c78d4a49fad7d51ccf82d1f4438dd97e9e5
-ARG LOUPE_COMMIT=3c55af3871820105be5aa170b42ef3eab4a5f601
-ARG LOUPE_SHA256=124fc3221242bc2a4615bc5bef0254c3b1b83dba7f969240d6fa2da204d79ead
-ARG MIMIC_COMMIT=3d358d16c28dba7e852d99f9741bc61419472872
-ARG MIMIC_SHA256=ad20389835f1ed0977a2ea64eee2f5530608f87ef721b540613815090b887439
-ARG VOX_COMMIT=d501adb788f5e7e20b36a3dd304f419ff90b94fe
-ARG VOX_SHA256=9e44ac2cd00dec7975b8c579a0063532b1def4bec0d50bf3113f2e12e186125e
-ARG REVERIE_COMMIT=adf2aecb2dc15c77c432a14f9151864be5040160
-ARG REVERIE_SHA256=e1d13e35aa36260e22fa9952fe199fe27b274bedcab13c20618deffb9b2d308e
-ARG MUSE_COMMIT=eaf620d923107df3ccedb5d23ed0f61386ad5ad4
-ARG MUSE_SHA256=82f7ec607925fabc32ce98ee932a004d77824a2b2796f5098d3aadad9ce82813
+#
+# Sources are fetched from the master branch at build time. Override the branch
+# with --build-arg TOOL_BRANCH=... or --build-arg ZEROCLAW_BRANCH=...
+ARG TOOL_BRANCH=master
+ARG ZEROCLAW_BRANCH=master
 
-# Base images pinned by tag + digest.
 FROM golang:1.27-alpine3.23@sha256:f70850ef6ce341e8b6427f677049145d63c0b7ce002d4d7e3d464828b1b96dcd AS go-tools
 WORKDIR /src
-ARG MIMIC_COMMIT
-ARG MIMIC_SHA256
-ARG VOX_COMMIT
-ARG VOX_SHA256
-ARG REVERIE_COMMIT
-ARG REVERIE_SHA256
+ARG TOOL_BRANCH
 RUN apk add --no-cache curl
 # The Go tools use only the Go standard library plus urfave/cli; build them
 # fully static so they run on any Alpine/musl host.
 RUN set -eu; \
     mkdir -p /src /out; \
-    for spec in \
-        "mimic:${MIMIC_COMMIT}:${MIMIC_SHA256}" \
-        "vox:${VOX_COMMIT}:${VOX_SHA256}" \
-        "reverie:${REVERIE_COMMIT}:${REVERIE_SHA256}"; do \
-        tool=$(printf '%s' "$spec" | cut -d: -f1); \
-        commit=$(printf '%s' "$spec" | cut -d: -f2); \
-        sha=$(printf '%s' "$spec" | cut -d: -f3); \
-        url="https://github.com/vreid/${tool}/archive/${commit}.tar.gz"; \
+    for tool in mimic vox reverie; do \
+        url="https://github.com/vreid/${tool}/archive/refs/heads/${TOOL_BRANCH}.tar.gz"; \
         curl -fsSL --retry 3 -o "/tmp/${tool}.tar.gz" "$url"; \
-        echo "${sha}  /tmp/${tool}.tar.gz" | sha256sum -c -; \
         mkdir -p "/src/$tool"; \
         tar -xzf "/tmp/${tool}.tar.gz" --strip-components=1 -C "/src/$tool"; \
         cd "/src/$tool"; \
@@ -55,25 +32,13 @@ RUN set -eu; \
 
 FROM rust:1.98-alpine3.23@sha256:94a43bda4fd9b71fa3a74621c0982a646f83c7d1a3ba52bb4b7ddfd76d4dca93 AS rust-tools
 WORKDIR /src
-ARG PHOTOBOOTH_COMMIT
-ARG PHOTOBOOTH_SHA256
-ARG LOUPE_COMMIT
-ARG LOUPE_SHA256
-ARG MUSE_COMMIT
-ARG MUSE_SHA256
+ARG TOOL_BRANCH
 RUN apk add --no-cache build-base cmake perl musl-dev curl
 RUN set -eu; \
     mkdir -p /src /out; \
-    for spec in \
-        "photobooth-rs:${PHOTOBOOTH_COMMIT}:${PHOTOBOOTH_SHA256}" \
-        "loupe-rs:${LOUPE_COMMIT}:${LOUPE_SHA256}" \
-        "muse-rs:${MUSE_COMMIT}:${MUSE_SHA256}"; do \
-        tool=$(printf '%s' "$spec" | cut -d: -f1); \
-        commit=$(printf '%s' "$spec" | cut -d: -f2); \
-        sha=$(printf '%s' "$spec" | cut -d: -f3); \
-        url="https://github.com/vreid/${tool}/archive/${commit}.tar.gz"; \
+    for tool in photobooth-rs loupe-rs muse-rs; do \
+        url="https://github.com/vreid/${tool}/archive/refs/heads/${TOOL_BRANCH}.tar.gz"; \
         curl -fsSL --retry 3 -o "/tmp/${tool}.tar.gz" "$url"; \
-        echo "${sha}  /tmp/${tool}.tar.gz" | sha256sum -c -; \
         mkdir -p "/src/$tool"; \
         tar -xzf "/tmp/${tool}.tar.gz" --strip-components=1 -C "/src/$tool"; \
         cd "/src/$tool"; \
@@ -83,18 +48,16 @@ RUN install -m 0755 /src/photobooth-rs/target/release/photobooth /out/photobooth
     && install -m 0755 /src/loupe-rs/target/release/loupe /out/loupe \
     && install -m 0755 /src/muse-rs/target/release/muse /out/muse
 
-# Custom ZeroClaw: upstream commit + Neroka patch (presence prompt, native
+# Custom ZeroClaw: upstream master + Neroka patch (presence prompt, native
 # tools, no reactions, attachment-marker cleanup).
 FROM rust:1.98-alpine3.23@sha256:94a43bda4fd9b71fa3a74621c0982a646f83c7d1a3ba52bb4b7ddfd76d4dca93 AS zeroclaw
 WORKDIR /app
-ARG ZEROCLAW_COMMIT
-ARG ZEROCLAW_SOURCE_SHA256
+ARG ZEROCLAW_BRANCH
 RUN apk add --no-cache build-base perl pkgconfig cmake curl git
 COPY patches/zeroclaw-neroka.patch /tmp/zeroclaw-neroka.patch
 RUN set -eu; \
-    url="https://github.com/zeroclaw-labs/zeroclaw/archive/${ZEROCLAW_COMMIT}.tar.gz"; \
+    url="https://github.com/zeroclaw-labs/zeroclaw/archive/refs/heads/${ZEROCLAW_BRANCH}.tar.gz"; \
     curl -fsSL --retry 3 -o /tmp/zeroclaw.tar.gz "$url"; \
-    echo "${ZEROCLAW_SOURCE_SHA256}  /tmp/zeroclaw.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/zeroclaw.tar.gz --strip-components=1 -C /app; \
     cd /app; \
     git init -q; \
