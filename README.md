@@ -36,9 +36,13 @@ files, her reference images (inside photobooth/mimic), her voice presets
 - **Neroka's workspace**, seeded on first start if missing:
   `SOUL.md`, `IDENTITY.md`, `USER.md`, `AGENTS.md`, `TOOLS.md`, `MEMORY.md`,
   `HEARTBEAT.md`
-- **Runtime**: Alpine 3.23, bash, `tini` as PID 1, `curl`/`jq` for the
-  healthcheck, timezone data, ca-certificates. No browser, no shell tool, no
-  coding CLIs.
+- **Runtime**: Alpine 3.23 with the full `zeroclaw-alpine` toolbox (bash,
+  git/gh, curl/wget, openssh, rsync, jq/yq, ripgrep/fd/sqlite, archives,
+  editors, build toolchain, Python + pip/uv, Node/npm, ffmpeg, imagemagick,
+  poppler-utils, chromium, agent-browser, tmux/vim/nano/htop, dig/ping/nc/socat,
+  tini as PID 1, ca-certificates, tzdata). Includes `zerocode` and the web
+  dashboard files for the gateway, even though the agent itself has no shell,
+  browser, or coding tools.
 
 ## 1. Discord bot
 
